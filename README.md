@@ -23,7 +23,8 @@ $ python setup.py install
 # Import the truenaspy package.
 from truenaspy import TruenasWebsocket
 
-HOST="1.2.3.4:8080"
+HOST = "1.2.3.4:8080"
+
 
 async def main():
     websocket = TruenasWebsocket(host=HOST, use_tls=True, verify_ssl=False)
@@ -31,6 +32,7 @@ async def main():
     info = await ws.async_call(method="system.info")
     print(rlst)
     await websocket.async_close()
+
 
 loop = asyncio.new_event_loop()
 asyncio.set_event_loop(loop)

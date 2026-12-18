@@ -30,6 +30,7 @@ from .exceptions import (
     TimeoutExceededError,
     WebsocketError,
 )
+from .helper import REDACTED, is_sensitive_method, redact
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,8 @@ class TruenasWebsocket:
 
         # Store futures waiting for websocket responses
         self._pendings: dict[str, asyncio.Future[Any]] = {}
+        # Ids of pending calls whose result is a credential (never logged)
+        self._sensitive_ids: set[str] = set()
 
         # Store event callbacks
         self._event_callbacks: dict[
@@ -162,18 +165,30 @@ class TruenasWebsocket:
         """Handle incoming messages from the WebSocket."""
 
         message = json.loads(data)
-        logger.debug("Received message: %s", message)
 
         if "id" in message:
-            future = self._pendings.pop(message.get("id"), None)
+            msg_id = message.get("id")
+            if logger.isEnabledFor(logging.DEBUG):
+                logged = (
+                    {**message, "result": REDACTED}
+                    if msg_id in self._sensitive_ids and "result" in message
+                    else redact(message)
+                )
+                logger.debug("Received message: %s", logged)
+            self._sensitive_ids.discard(msg_id)
+            future = self._pendings.pop(msg_id, None)
             if future:
                 if "result" in message:
                     future.set_result(message["result"])
                 elif "error" in message:
                     future.set_exception(ExecutionFailed(message["error"]))
                 else:
-                    logger.warning("Response without result or error: %s", message)
+                    logger.warning(
+                        "Response without result or error: %s", redact(message)
+                    )
         elif "method" in message and "params" in message:
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("Received message: %s", redact(message))
             await self._async_handle_event(message.get("params"))
 
     async def _async_handle_event(self, params: Any) -> None:
@@ -228,14 +243,23 @@ class TruenasWebsocket:
 
         try:
             assert self.ws is not None
+            sensitive = is_sensitive_method(method)
+            if sensitive:
+                self._sensitive_ids.add(msg_id)
             await self.ws.send_json(message)
-            logger.debug("Sent message: %s", message)
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(
+                    "Sent message: %s",
+                    {**message, "params": REDACTED} if sensitive else redact(message),
+                )
             return await asyncio.wait_for(future, timeout)
         except TimeoutError:
             self._pendings.pop(msg_id, None)
+            self._sensitive_ids.discard(msg_id)
             raise TimeoutExceededError(f"Timeout on websocket: {method}")
         except Exception:
             self._pendings.pop(msg_id, None)
+            self._sensitive_ids.discard(msg_id)
             if not future.done():
                 future.cancel()
             raise
@@ -332,6 +356,7 @@ class TruenasWebsocket:
                 future.cancel()
 
         self._pendings.clear()
+        self._sensitive_ids.clear()
 
         # Close Websocket
         if self.ws and not self.ws.closed:

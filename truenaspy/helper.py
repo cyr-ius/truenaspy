@@ -62,3 +62,50 @@ def systemstats_process(
                     fill_dict[f"{mode}_{item}"] = round(value, 2)
                 else:
                     fill_dict[item] = round(value, 2)
+
+
+REDACTED = "**REDACTED**"
+
+# Keys whose values must never reach the logs (credentials sent by the client
+# or embedded by TrueNAS in task payloads: cloud sync, replication, rsync...).
+SENSITIVE_KEYS = frozenset(
+    {
+        "password",
+        "old_password",
+        "new_password",
+        "api_key",
+        "key",
+        "token",
+        "otp_token",
+        "secret",
+        "private_key",
+        "credentials",
+        "ssh_credentials",
+        "attributes",
+        "encryption_password",
+        "encryption_salt",
+    }
+)
+
+# Methods whose parameters and results are credentials as a whole
+# (auth.login_ex, auth.generate_token, api_key.create...).
+SENSITIVE_METHOD_PREFIXES = ("auth.", "api_key.")
+
+
+def redact(data: Any) -> Any:
+    """Return a copy of data with the values of sensitive keys masked."""
+    if isinstance(data, dict):
+        return {
+            key: REDACTED
+            if isinstance(key, str) and key.lower() in SENSITIVE_KEYS
+            else redact(value)
+            for key, value in data.items()
+        }
+    if isinstance(data, list):
+        return [redact(item) for item in data]
+    return data
+
+
+def is_sensitive_method(method: str | None) -> bool:
+    """Return True when the whole payload of a method is a credential."""
+    return isinstance(method, str) and method.startswith(SENSITIVE_METHOD_PREFIXES)
