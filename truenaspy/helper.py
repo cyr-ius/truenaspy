@@ -68,37 +68,44 @@ REDACTED = "**REDACTED**"
 
 # Keys whose values must never reach the logs (credentials sent by the client
 # or embedded by TrueNAS in task payloads: cloud sync, replication, rsync...).
-SENSITIVE_KEYS = frozenset(
-    {
-        "password",
-        "old_password",
-        "new_password",
-        "api_key",
-        "key",
-        "token",
-        "otp_token",
-        "secret",
-        "private_key",
-        "credentials",
-        "ssh_credentials",
-        "attributes",
-        "encryption_password",
-        "encryption_salt",
-    }
+SENSITIVE_KEYS = frozenset({"key", "pass", "attributes", "encryption_salt"})
+# Parts of names: password, secret_access_key, service_account_credentials...
+SENSITIVE_KEY_PARTS = (
+    "password",
+    "passphrase",
+    "passwd",
+    "pwd",
+    "secret",
+    "token",
+    "credentials",
+    "apikey",
+    "privatekey",
 )
+# Ends of names: api_key, private_key, bindpw, unixhash...
+SENSITIVE_KEY_SUFFIXES = ("_key", "pw", "hash")
 
 # Methods whose parameters and results are credentials as a whole
 # (auth.login_ex, auth.generate_token, api_key.create...).
 SENSITIVE_METHOD_PREFIXES = ("auth.", "api_key.")
 
 
+def is_sensitive_key(key: Any) -> bool:
+    """Return True when the value of a key must be masked."""
+    if not isinstance(key, str):
+        return False
+    name = key.lower()
+    return (
+        name in SENSITIVE_KEYS
+        or name.endswith(SENSITIVE_KEY_SUFFIXES)
+        or any(part in name for part in SENSITIVE_KEY_PARTS)
+    )
+
+
 def redact(data: Any) -> Any:
     """Return a copy of data with the values of sensitive keys masked."""
     if isinstance(data, dict):
         return {
-            key: REDACTED
-            if isinstance(key, str) and key.lower() in SENSITIVE_KEYS
-            else redact(value)
+            key: REDACTED if is_sensitive_key(key) else redact(value)
             for key, value in data.items()
         }
     if isinstance(data, list):

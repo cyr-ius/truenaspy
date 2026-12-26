@@ -165,19 +165,24 @@ class TruenasWebsocket:
         """Handle incoming messages from the WebSocket."""
 
         message = json.loads(data)
+        if not isinstance(message, dict):
+            logger.warning("Ignored unexpected message: not a JSON object")
+            return
 
         if "id" in message:
-            msg_id = message.get("id")
+            msg_id = str(message["id"])
+            future = self._pendings.pop(msg_id, None)
             if logger.isEnabledFor(logging.DEBUG):
-                logged = (
-                    {**message, "result": REDACTED}
-                    if msg_id in self._sensitive_ids and "result" in message
-                    else redact(message)
-                )
+                # The method of a late response (timeout, cancellation) is no
+                # longer known: its result may be a credential.
+                hide_result = future is None or msg_id in self._sensitive_ids
+                logged = redact(message)
+                if hide_result and "result" in message:
+                    logged["result"] = REDACTED
                 logger.debug("Received message: %s", logged)
             self._sensitive_ids.discard(msg_id)
-            future = self._pendings.pop(msg_id, None)
-            if future:
+            # The caller may have been cancelled before the response arrived
+            if future and not future.done():
                 if "result" in message:
                     future.set_result(message["result"])
                 elif "error" in message:
@@ -193,7 +198,14 @@ class TruenasWebsocket:
 
     async def _async_handle_event(self, params: Any) -> None:
         """Handle incoming events from the WebSocket."""
-        event_type = params.get("collection")
+        if not isinstance(params, dict):
+            logger.warning("Ignored unexpected event: params is not a JSON object")
+            return
+
+        event_type = params.get("collection", "")
+        if not isinstance(event_type, str):
+            logger.warning("Ignored unexpected event: collection is not a string")
+            return
 
         # Get callbacks for specific event or wildcard
         callbacks = self._event_callbacks.get(event_type, [])
@@ -254,15 +266,13 @@ class TruenasWebsocket:
                 )
             return await asyncio.wait_for(future, timeout)
         except TimeoutError:
-            self._pendings.pop(msg_id, None)
-            self._sensitive_ids.discard(msg_id)
             raise TimeoutExceededError(f"Timeout on websocket: {method}")
-        except Exception:
+        finally:
+            # Also runs when the caller is cancelled
             self._pendings.pop(msg_id, None)
             self._sensitive_ids.discard(msg_id)
             if not future.done():
                 future.cancel()
-            raise
 
     async def _async_handle_login(self, username: str, password: str) -> None:
         """Login to the WebSocket."""

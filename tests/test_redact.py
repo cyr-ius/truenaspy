@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from truenaspy import TruenasWebsocket
+from truenaspy import TimeoutExceededError, TruenasWebsocket
 from truenaspy.helper import REDACTED, is_sensitive_method, redact
 
 LOGGER = "truenaspy.websocket"
@@ -37,6 +37,31 @@ def test_redact_masks_nested_sensitive_keys() -> None:
     }
     # The original payload is not modified.
     assert data["encryption_password"] == "enc"
+
+
+@pytest.mark.parametrize(
+    ("key", "masked"),
+    [
+        ("old_password", True),
+        ("api_key", True),
+        ("otp_token", True),
+        ("passphrase", True),
+        ("pass", True),
+        ("secret_access_key", True),
+        ("bindpw", True),
+        ("unixhash", True),
+        ("privatekey", True),
+        ("service_account_credentials", True),
+        ("access_key_id", False),
+        ("name", False),
+        ("passthrough", False),
+    ],
+)
+def test_redact_key_names(key: str, masked: bool) -> None:
+    """Credential names used by TrueNAS are masked, ordinary names are kept."""
+    assert redact({"provider": {key: "value"}}) == {
+        "provider": {key: REDACTED if masked else "value"}
+    }
 
 
 def test_is_sensitive_method() -> None:
@@ -90,6 +115,21 @@ async def test_login_password_and_token_not_logged(
     assert "s3cr3t-p4ss" not in caplog.text
     assert "generated-token-value" not in caplog.text
     assert websocket._sensitive_ids == set()
+
+
+async def test_late_token_not_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """A credential received after the timeout of its call is masked."""
+    websocket, sent = _connected_websocket()
+
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
+        with pytest.raises(TimeoutExceededError):
+            await websocket.async_call("auth.generate_token", timeout=0)
+        await websocket._async_handle_message(
+            json.dumps({"id": sent[0]["id"], "result": "late-token-value"})
+        )
+
+    assert "Received message" in caplog.text
+    assert "late-token-value" not in caplog.text
 
 
 async def test_received_task_credentials_not_logged(
